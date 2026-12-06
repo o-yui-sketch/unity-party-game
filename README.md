@@ -39,6 +39,8 @@ Unityで、小規模なオンラインパーティーゲームを開発するた
 
 ## 開発段階
 
+WindowsでのUnity環境構築は、[環境構築手順](./local/unity-environment-setup.md)を参照してください。UnityやPhotonのバージョン・製品は未決定のため、互換性や要件を確認してから選びます。
+
 ### 1. Unityプロジェクトをセットアップして確認する
 
 1. Unity Hubを導入し、対象プラットフォームを確認してサポート中のUnity Editorバージョンを選びます。
@@ -108,7 +110,7 @@ Unityで、小規模なオンラインパーティーゲームを開発するた
 
 ## 新しいリポジトリへの移行
 
-このフォルダには、ゲーム本体のREADMEとCopilot Agent向け指示が含まれています。フォルダの中身を新しいUnityリポジトリのルートへコピーしてください。`.github/`も含めてコピーすると、Copilot Agent向け指示をそのまま利用できます。
+このフォルダには、ゲーム本体のREADME、環境構築手順、Copilot Agent向け指示が含まれています。フォルダの中身を新しいUnityリポジトリのルートへコピーしてください。`.github/`も含めてコピーすると、Copilot Agent向け指示をそのまま利用できます。
 
 ```text
 README.md
@@ -116,4 +118,6 @@ README.md
 .github/
   copilot-instructions.md
   copilot-instructions.ja.md
+local/
+  unity-environment-setup.md
 ```
