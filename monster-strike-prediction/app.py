@@ -94,7 +94,7 @@ class PredictorApp:
         ).grid(row=0, column=2, sticky="ew", padx=2, pady=2)
         ttk.Button(
             action_row,
-            text="1st〜4th中心候補を検出",
+            text="候補から発射位置を指定",
             command=self.auto_detect_rank_centers,
         ).grid(row=0, column=3, sticky="ew", padx=2, pady=2)
 
@@ -292,7 +292,7 @@ class PredictorApp:
         self.mode = mode
         descriptions = {
             "board": "操作: 入力画面上で盤面の内側をドラッグ",
-            "origin": "操作: 中心候補またはキャラ中心をクリック",
+            "origin": "操作: キャラ本体の中心をクリック",
             "direction": "操作: 赤い発射位置から進行方向へドラッグ",
         }
         self.mode_text.set(descriptions[mode])
@@ -375,7 +375,7 @@ class PredictorApp:
         )
         self.status.set(
             f"検出: {detected_ranks}。黄色の候補は推定位置です。"
-            "違う場合はキャラ本体の中心をクリックしてください。"
+            "黄色の丸を選択してください。位置が違う場合は「発射位置を指定」を押してください。"
         )
         self.redraw_source()
 
@@ -437,14 +437,7 @@ class PredictorApp:
             if self.board and self._inside(point, self.board):
                 candidate = self._rank_candidate_near(point)
                 if candidate:
-                    self.origin = candidate.center
-                    self.direction = None
-                    self.selected_rank = candidate.rank
-                    self.mode = None
-                    self.mode_text.set("操作: 待機中")
-                    self.status.set(
-                        f"{candidate.rank}の中心候補を発射位置に設定しました。"
-                    )
+                    self._set_launch_point(candidate.center, candidate.rank)
                 else:
                     self.status.set(
                         "黄色の中心候補マーカーをクリックしてください。"
@@ -454,12 +447,7 @@ class PredictorApp:
                 self.status.set("発射位置は設定した盤面の内側をクリックしてください。")
         elif self.mode == "origin":
             if self.board and self._inside(point, self.board):
-                self.origin = point
-                self.direction = None
-                self.selected_rank = None
-                self.mode = None
-                self.mode_text.set("操作: 待機中")
-                self.status.set("クリック位置を発射位置に設定しました。")
+                self._set_launch_point(point, None)
             else:
                 self.status.set("発射位置は設定した盤面の内側をクリックしてください。")
         elif (
@@ -479,6 +467,22 @@ class PredictorApp:
         if self.mode != "board":
             self.drag_start = None
         self.redraw_source()
+
+    def _set_launch_point(self, point: Point, rank: str | None) -> None:
+        self.origin = point
+        self.direction = None
+        self.selected_rank = rank
+        self.mode = "direction"
+        self.mode_text.set("操作: 赤い発射位置から進行方向へドラッグ")
+        if rank:
+            self.status.set(
+                f"{rank}を発射位置に設定しました。"
+                "赤い点からドラッグして方向を決めてください。"
+            )
+        else:
+            self.status.set(
+                "発射位置を設定しました。赤い点からドラッグして方向を決めてください。"
+            )
 
     def _source_point(self, x: float, y: float) -> Point:
         if self.frame is None:
