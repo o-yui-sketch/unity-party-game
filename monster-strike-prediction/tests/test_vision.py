@@ -2,7 +2,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from vision import detect_rank_centers, detect_stage_bounds
+from vision import detect_rank_centers, detect_stage_bounds, fit_stage_bounds
 
 
 class DetectStageBoundsTests(unittest.TestCase):
@@ -29,12 +29,42 @@ class DetectStageBoundsTests(unittest.TestCase):
         draw.rectangle((20, 450, 220, 500), fill="#d0a000")
         draw.rectangle((30, 20, 60, 32), fill="#b03050")
 
-        self.assertEqual(detect_stage_bounds(image), (10.0, 80.0, 230.0, 420.0))
+        bounds = detect_stage_bounds(image)
+
+        self.assertIsNotNone(bounds)
+        left, top, right, bottom = bounds
+        self.assertAlmostEqual((right - left) / (bottom - top), 8 / 9)
+        self.assertAlmostEqual((left + right) / 2, 120)
+        self.assertAlmostEqual((top + bottom) / 2, 250)
 
     def test_returns_none_for_a_uniform_dark_screen(self):
         image = Image.new("RGB", (240, 600), "#080808")
 
         self.assertIsNone(detect_stage_bounds(image))
+
+
+class FitStageBoundsTests(unittest.TestCase):
+    def test_fits_selection_to_fixed_ratio_and_keeps_it_inside_image(self):
+        bounds = fit_stage_bounds((180, 130, 420, 470), (500, 500))
+        left, top, right, bottom = bounds
+
+        self.assertAlmostEqual((right - left) / (bottom - top), 8 / 9)
+        self.assertAlmostEqual((left + right) / 2, 300)
+        self.assertAlmostEqual((top + bottom) / 2, 300)
+        self.assertGreaterEqual(left, 0)
+        self.assertGreaterEqual(top, 0)
+        self.assertLessEqual(right, 500)
+        self.assertLessEqual(bottom, 500)
+
+    def test_moves_stage_box_inside_image_without_changing_ratio(self):
+        bounds = fit_stage_bounds((-30, -40, 150, 210), (400, 400))
+        left, top, right, bottom = bounds
+
+        self.assertAlmostEqual((right - left) / (bottom - top), 8 / 9)
+        self.assertGreaterEqual(left, 0)
+        self.assertGreaterEqual(top, 0)
+        self.assertLessEqual(right, 400)
+        self.assertLessEqual(bottom, 400)
 
 
 class DetectRankCentersTests(unittest.TestCase):

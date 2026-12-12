@@ -10,7 +10,12 @@ from PIL import Image, ImageDraw, ImageTk
 
 from capture_windows import CapturedFrame, WindowInfo, capture_window, list_visible_windows
 from trajectory import Bounds, Point, trace_reflections
-from vision import RankCenter, detect_rank_centers, detect_stage_bounds
+from vision import (
+    RankCenter,
+    detect_rank_centers,
+    detect_stage_bounds,
+    fit_stage_bounds,
+)
 
 APP_TITLE = "壁反射ルート予想 - 試作"
 CAPTURE_INTERVAL_MS = 700
@@ -334,7 +339,7 @@ class PredictorApp:
             self.origin = None
             self.direction = None
         self.status.set(
-            "色の分布からステージ範囲の候補を表示しました。"
+            "色の分布から幅:高さ=8:9のステージ範囲候補を表示しました。"
             "緑枠が違う場合は壁の範囲をドラッグして修正してください。"
         )
         self.redraw_source()
@@ -423,11 +428,23 @@ class PredictorApp:
             left, right = sorted((x0, point[0]))
             top, bottom = sorted((y0, point[1]))
             if right - left >= 8 and bottom - top >= 8:
-                self.board = (left, top, right, bottom)
-                self.direction = None
-                self.rank_centers.clear()
-                self.selected_rank = None
-                self.status.set("盤面を設定しました。次に発射位置を指定してください。")
+                bounds = fit_stage_bounds(
+                    (left, top, right, bottom),
+                    (self.frame.width, self.frame.height),
+                )
+                if bounds[2] - bounds[0] >= 8 and bounds[3] - bounds[1] >= 8:
+                    self.board = bounds
+                    self.direction = None
+                    self.rank_centers.clear()
+                    self.selected_rank = None
+                    self.status.set(
+                        "壁範囲を設定しました（幅:高さ=8:9に調整）。"
+                        "次に発射位置を指定してください。"
+                    )
+                else:
+                    self.status.set(
+                        "盤面の範囲が小さすぎます。もう一度ドラッグしてください。"
+                    )
             else:
                 self.status.set("盤面の範囲が小さすぎます。もう一度ドラッグしてください。")
             self.drag_start = None

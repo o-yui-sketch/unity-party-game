@@ -29,6 +29,39 @@ class RankCenter:
     confidence: float
 
 
+def fit_stage_bounds(
+    bounds: Bounds, image_size: tuple[int, int] | None = None
+) -> Bounds:
+    """Fit bounds to the fixed 8:9 stage ratio, optionally within an image."""
+    left, top, right, bottom = bounds
+    if not all(isfinite(value) for value in bounds):
+        raise ValueError("Bounds must be finite numbers.")
+    if right <= left or bottom <= top:
+        raise ValueError("Bounds must have positive width and height.")
+    if image_size is not None and (image_size[0] <= 0 or image_size[1] <= 0):
+        raise ValueError("Image dimensions must be positive.")
+
+    center_x = (left + right) / 2
+    center_y = (top + bottom) / 2
+    width = min(right - left, (bottom - top) * WALL_ASPECT_RATIO)
+    if image_size is not None:
+        image_width, image_height = image_size
+        width = min(width, image_width, image_height * WALL_ASPECT_RATIO)
+    height = width / WALL_ASPECT_RATIO
+
+    if image_size is not None:
+        image_width, image_height = image_size
+        center_x = min(image_width - width / 2, max(width / 2, center_x))
+        center_y = min(image_height - height / 2, max(height / 2, center_y))
+
+    return (
+        center_x - width / 2,
+        center_y - height / 2,
+        center_x + width / 2,
+        center_y + height / 2,
+    )
+
+
 def _rank_name(text: str) -> str | None:
     normalized = re.sub(r"[^a-z0-9]", "", text.casefold())
     aliases = {
@@ -207,10 +240,10 @@ def _red_wall_bounds(image: Image.Image) -> Bounds | None:
             corrected_width = wall_width * correction
             corrected_height = wall_height / correction
             bounds = (
-                max(0.0, center_x - corrected_width / 2),
-                max(0.0, center_y - corrected_height / 2),
-                min(float(width), center_x + corrected_width / 2),
-                min(float(height), center_y + corrected_height / 2),
+                center_x - corrected_width / 2,
+                center_y - corrected_height / 2,
+                center_x + corrected_width / 2,
+                center_y + corrected_height / 2,
             )
             candidates.append((ratio_error, bounds))
 
@@ -232,12 +265,13 @@ def detect_stage_bounds(image: Image.Image) -> Bounds | None:
     if wall_bounds is not None:
         scale_x = original_width / width
         scale_y = original_height / height
-        return (
+        scaled_bounds = (
             wall_bounds[0] * scale_x,
             wall_bounds[1] * scale_y,
             wall_bounds[2] * scale_x,
             wall_bounds[3] * scale_y,
         )
+        return fit_stage_bounds(scaled_bounds, (original_width, original_height))
 
     pixels = sample.load()
 
@@ -268,9 +302,10 @@ def detect_stage_bounds(image: Image.Image) -> Bounds | None:
     left, right = column_span
     scale_x = original_width / width
     scale_y = original_height / height
-    return (
+    bounds = (
         left * scale_x,
         top * scale_y,
         right * scale_x,
         bottom * scale_y,
     )
+    return fit_stage_bounds(bounds, (original_width, original_height))
