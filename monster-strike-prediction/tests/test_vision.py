@@ -2,7 +2,16 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from vision import detect_rank_centers, detect_stage_bounds, fit_stage_bounds
+from vision import (
+    GuideEndpoints,
+    RankCenter,
+    detect_guide_endpoints,
+    detect_rank_centers,
+    detect_stage_bounds,
+    fit_stage_bounds,
+    guide_direction_from_origin,
+    match_rank_to_guide_axis,
+)
 
 
 class DetectStageBoundsTests(unittest.TestCase):
@@ -65,6 +74,76 @@ class FitStageBoundsTests(unittest.TestCase):
         self.assertGreaterEqual(top, 0)
         self.assertLessEqual(right, 400)
         self.assertLessEqual(bottom, 400)
+
+
+class DetectGuideEndpointsTests(unittest.TestCase):
+    def test_detects_direction_axis_of_a_colored_aiming_arrow(self):
+        image = Image.new("RGB", (320, 360), "#151515")
+        draw = ImageDraw.Draw(image)
+        draw.polygon(
+            ((60, 300), (230, 40), (185, 220)),
+            fill="#7dbce8",
+        )
+
+        endpoints = detect_guide_endpoints(image, (20, 20, 280, 340))
+
+        self.assertIsNotNone(endpoints)
+        first, second = endpoints.first, endpoints.second
+        axis_x, axis_y = second[0] - first[0], second[1] - first[1]
+        arrow_x, arrow_y = 230 - 60, 40 - 300
+        alignment = abs(
+            (axis_x * arrow_x + axis_y * arrow_y)
+            / ((axis_x**2 + axis_y**2) ** 0.5 * (arrow_x**2 + arrow_y**2) ** 0.5)
+        )
+        self.assertGreater(alignment, 0.95)
+
+    def test_returns_no_guide_for_a_uniform_dark_image(self):
+        image = Image.new("RGB", (320, 360), "#151515")
+
+        self.assertIsNone(detect_guide_endpoints(image, (20, 20, 280, 340)))
+
+    def test_orients_detected_axis_away_from_confirmed_origin(self):
+        endpoints = GuideEndpoints((10, 10), (100, 100))
+
+        self.assertEqual(guide_direction_from_origin((0, 0), endpoints), (100, 100))
+        self.assertEqual(guide_direction_from_origin((110, 110), endpoints), (-100, -100))
+
+    def test_matches_the_closest_rank_center_near_the_guide_axis(self):
+        candidates = [
+            RankCenter("1st", (40, 35, 60, 45), (50, 50), 0.9),
+            RankCenter("2nd", (35, 55, 55, 65), (45, 60), 0.9),
+        ]
+
+        match = match_rank_to_guide_axis(
+            GuideEndpoints((60, 40), (90, 10)), candidates, 100
+        )
+
+        self.assertIs(match, candidates[0])
+
+    def test_rejects_rank_centers_far_from_the_guide_axis(self):
+        candidate = RankCenter("1st", (40, 35, 60, 45), (50, 75), 0.9)
+
+        match = match_rank_to_guide_axis(
+            GuideEndpoints((60, 40), (90, 10)), [candidate], 100
+        )
+
+        self.assertIsNone(match)
+
+    def test_rejects_ambiguous_rank_centers_near_the_guide_axis(self):
+        candidates = [
+            RankCenter("1st", (40, 35, 60, 45), (50, 50), 0.9),
+            RankCenter("2nd", (39, 36, 59, 46), (49, 51), 0.9),
+        ]
+
+        match = match_rank_to_guide_axis(
+            GuideEndpoints((60, 40), (90, 10)), candidates, 100
+        )
+
+        self.assertIsNone(match)
+
+    def test_rejects_non_positive_stage_height(self):
+        with self.assertRaises(ValueError):
+            match_rank_to_guide_axis(GuideEndpoints((0, 0), (1, 1)), [], 0)
 
 
 class DetectRankCentersTests(unittest.TestCase):

@@ -11,10 +11,14 @@ from PIL import Image, ImageDraw, ImageTk
 from capture_windows import CapturedFrame, WindowInfo, capture_window, list_visible_windows
 from trajectory import Bounds, Point, trace_reflections
 from vision import (
+    GuideEndpoints,
     RankCenter,
+    detect_guide_endpoints,
     detect_rank_centers,
     detect_stage_bounds,
     fit_stage_bounds,
+    guide_direction_from_origin,
+    match_rank_to_guide_axis,
 )
 
 APP_TITLE = "壁反射ルート予想 - 試作"
@@ -33,10 +37,14 @@ class PredictorApp:
         self.frame_image: Image.Image | None = None
         self.preview_scale = 1.0
         self.board: Bounds | None = None
+        self.blocks: list[Bounds] = []
         self.origin: Point | None = None
         self.direction: Point | None = None
         self.rank_centers: dict[str, RankCenter] = {}
+        self.guide_endpoints: GuideEndpoints | None = None
         self.selected_rank: str | None = None
+        self.guide_tracking = False
+        self.guide_origin_error = ""
         self.preview_offset = (0.0, 0.0)
         self.mode: str | None = None
         self.drag_start: Point | None = None
@@ -102,6 +110,35 @@ class PredictorApp:
             text="候補から発射位置を指定",
             command=self.auto_detect_rank_centers,
         ).grid(row=0, column=3, sticky="ew", padx=2, pady=2)
+
+        guide_row = ttk.Frame(controls)
+        guide_row.pack(fill="x", pady=(2, 0))
+        self.guide_button = ttk.Button(
+            guide_row,
+            text="実際の矢印から反射ルートを予測",
+            command=self.detect_actual_guide,
+        )
+        self.guide_button.pack(fill="x", padx=2)
+
+        block_row = ttk.Frame(controls)
+        block_row.pack(fill="x", pady=(2, 0))
+        for column in range(3):
+            block_row.columnconfigure(column, weight=1, uniform="block")
+        ttk.Button(
+            block_row,
+            text="反射ブロックを配置",
+            command=lambda: self.set_mode("block"),
+        ).grid(row=0, column=0, sticky="ew", padx=2)
+        ttk.Button(
+            block_row,
+            text="ブロックを削除",
+            command=lambda: self.set_mode("block-delete"),
+        ).grid(row=0, column=1, sticky="ew", padx=2)
+        ttk.Button(
+            block_row,
+            text="ブロック全消去",
+            command=self.clear_reflection_blocks,
+        ).grid(row=0, column=2, sticky="ew", padx=2)
 
         option_row = ttk.Frame(controls)
         option_row.pack(fill="x", pady=(2, 0))
@@ -275,6 +312,8 @@ class PredictorApp:
                 )
             self.last_capture_error = ""
             self.redraw_source()
+            if self.guide_tracking:
+                self._refresh_actual_guide()
         except Exception as error:
             message = str(error)
             if message != self.last_capture_error:
@@ -288,7 +327,12 @@ class PredictorApp:
         if self.frame is None:
             self.status.set("先に画面取得を開始してください。")
             return
-        if mode in ("origin", "direction") and self.board is None:
+        if self.guide_tracking:
+            self._stop_guide_tracking()
+        if (
+            mode in ("origin", "direction", "block", "block-delete")
+            and self.board is None
+        ):
             self.status.set("先に盤面の範囲を指定してください。")
             return
         if mode == "direction" and self.origin is None:
@@ -299,8 +343,22 @@ class PredictorApp:
             "board": "操作: 入力画面上で盤面の内側をドラッグ",
             "origin": "操作: キャラ本体の中心をクリック",
             "direction": "操作: 赤い発射位置から進行方向へドラッグ",
+            "block": "操作: 盤面内をドラッグして反射ブロックを配置",
+            "block-delete": "操作: 削除する反射ブロックをクリック",
         }
         self.mode_text.set(descriptions[mode])
+        if mode == "block":
+            self.status.set("盤面内をドラッグして、壁として反射する矩形ブロックを配置します。")
+        elif mode == "block-delete":
+            self.status.set("削除するブロックをクリックしてください。")
+
+    def clear_reflection_blocks(self) -> None:
+        self.blocks.clear()
+        if self.mode in ("block", "block-delete"):
+            self.mode = None
+            self.mode_text.set("操作: 待機中")
+        self.status.set("配置した反射ブロックをすべて削除しました。")
+        self.redraw_source()
 
     def on_zoom_change(self, value: str) -> None:
         zoom = int(round(float(value)))
@@ -308,10 +366,13 @@ class PredictorApp:
         self.redraw_source()
 
     def clear_calibration(self, show_status: bool = True) -> None:
+        self._stop_guide_tracking()
         self.board = None
+        self.blocks.clear()
         self.origin = None
         self.direction = None
         self.rank_centers.clear()
+        self.guide_endpoints = None
         self.selected_rank = None
         self.drag_start = None
         self.route_error = ""
@@ -332,8 +393,11 @@ class PredictorApp:
             )
             return
 
+        self._stop_guide_tracking()
         self.board = bounds
+        self.blocks.clear()
         self.rank_centers.clear()
+        self.guide_endpoints = None
         self.selected_rank = None
         if self.origin is not None and not self._inside(self.origin, bounds):
             self.origin = None
@@ -344,6 +408,124 @@ class PredictorApp:
         )
         self.redraw_source()
 
+    def detect_actual_guide(self) -> None:
+        if self.guide_tracking:
+            self._stop_guide_tracking()
+            self.status.set("実際の矢印の自動認識を停止しました。")
+            return
+        if self.frame_image is None:
+            self.status.set("先に画面取得を開始してください。")
+            return
+        if self.board is None:
+            self.status.set("先に盤面を自動検出するか、手動で指定してください。")
+            return
+
+        self.status.set("発射キャラクター候補と実際の矢印を読み取り中です...")
+        self.root.update_idletasks()
+        try:
+            candidates = detect_rank_centers(self.frame_image, self.board)
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            self.rank_centers.clear()
+            self.guide_origin_error = f"順位文字のOCRに失敗しました: {error}"
+        else:
+            self.rank_centers = {
+                candidate.rank: candidate for candidate in candidates
+            }
+            self.guide_origin_error = ""
+
+        self.guide_tracking = True
+        self.guide_button.configure(text="矢印の自動更新を停止")
+        self.origin = None
+        self.direction = None
+        self.selected_rank = None
+        self.mode = "guide-origin"
+        self.mode_text.set("操作: 矢印を探しています")
+        self._refresh_actual_guide()
+
+    def _stop_guide_tracking(self) -> None:
+        self.guide_tracking = False
+        self.guide_button.configure(text="実際の矢印から反射ルートを予測")
+        if self.mode == "guide-origin":
+            self.mode = None
+        self.mode_text.set("操作: 待機中")
+
+    def _refresh_actual_guide(self) -> None:
+        if not self.guide_tracking or self.frame_image is None or self.board is None:
+            return
+        try:
+            endpoints = detect_guide_endpoints(self.frame_image, self.board)
+        except ValueError as error:
+            self.direction = None
+            self.status.set(f"矢印を解析できません: {error}")
+            self.route_error = str(error)
+            self.redraw_source()
+            return
+
+        if endpoints is None:
+            self.guide_endpoints = None
+            self.direction = None
+            self.route_error = "実際の矢印を検出できません。矢印を画面に表示してください。"
+            message = "矢印を探しています。実際のガイド矢印を表示してください。"
+            origin_error = getattr(self, "guide_origin_error", "")
+            if origin_error:
+                message += f" {origin_error}。"
+            self.status.set(message)
+            self.redraw_source()
+            return
+
+        self.guide_endpoints = endpoints
+        self.route_error = ""
+        if self.origin is None:
+            candidate = match_rank_to_guide_axis(
+                endpoints,
+                list(self.rank_centers.values()),
+                self.board[3] - self.board[1],
+            )
+            if candidate is not None:
+                direction = guide_direction_from_origin(candidate.center, endpoints)
+                if math.hypot(*direction) >= 3:
+                    self._set_guide_launch_point(candidate.center, direction)
+                    self.selected_rank = candidate.rank
+                    self.guide_origin_error = ""
+                    self.mode_text.set("操作: 矢印を自動追跡中")
+                    self.status.set(
+                        f"{candidate.rank}の中心候補を発射位置に自動選択しました。"
+                        "位置がずれている場合は「発射位置を指定」で追跡を止めて補正してください。"
+                    )
+                else:
+                    self.direction = None
+                    self.mode = "guide-origin"
+                    self.mode_text.set("操作: 発射キャラクターの中心をクリック")
+                    self.status.set(
+                        "矢印軸を検出しましたが、発射方向を決められません。"
+                        "発射キャラクターの中心をクリックしてください。"
+                    )
+            else:
+                self.direction = None
+                self.mode = "guide-origin"
+                self.mode_text.set("操作: 発射キャラクターの中心をクリック")
+                message = (
+                    "矢印軸を検出しましたが、順位文字から発射位置を特定できません。"
+                    "発射キャラクターの中心をクリックしてください。"
+                )
+                origin_error = getattr(self, "guide_origin_error", "")
+                if origin_error:
+                    message += f" {origin_error}。"
+                self.status.set(message)
+        else:
+            self.direction = guide_direction_from_origin(self.origin, endpoints)
+            if math.hypot(*self.direction) < 3:
+                self.direction = None
+                self.route_error = "発射位置から矢印方向を推定できません。"
+                self.status.set(self.route_error)
+            else:
+                self.mode = None
+                self.mode_text.set("操作: 矢印を自動追跡中")
+                self.status.set(
+                    "矢印を自動追跡中です。壁反射ルートを画面取得ごとに更新しています。"
+                )
+        self.redraw_source()
+
     def auto_detect_rank_centers(self) -> None:
         if self.frame_image is None:
             self.status.set("先に画面取得を開始してください。")
@@ -352,6 +534,8 @@ class PredictorApp:
             self.status.set("先に盤面を自動検出するか、手動で指定してください。")
             return
 
+        if self.guide_tracking:
+            self._stop_guide_tracking()
         self.status.set("1st〜4thの文字を端末内で読み取り中です...")
         self.root.update_idletasks()
         try:
@@ -388,7 +572,7 @@ class PredictorApp:
         point = self._source_point(
             self.source_canvas.canvasx(event.x), self.source_canvas.canvasy(event.y)
         )
-        if self.mode == "board":
+        if self.mode in ("board", "block"):
             self.drag_start = point
         elif self.mode == "direction" and self.origin is not None:
             start_distance = math.hypot(
@@ -405,8 +589,11 @@ class PredictorApp:
         point = self._source_point(
             self.source_canvas.canvasx(event.x), self.source_canvas.canvasy(event.y)
         )
-        if self.mode == "board" and self.drag_start is not None:
-            self.redraw_source(point)
+        if self.mode in ("board", "block") and self.drag_start is not None:
+            if self.mode == "board":
+                self.redraw_source(preview_board_point=point)
+            else:
+                self.redraw_source(preview_block_point=point)
         elif (
             self.mode == "direction"
             and self.origin is not None
@@ -434,8 +621,10 @@ class PredictorApp:
                 )
                 if bounds[2] - bounds[0] >= 8 and bounds[3] - bounds[1] >= 8:
                     self.board = bounds
+                    self.blocks.clear()
                     self.direction = None
                     self.rank_centers.clear()
+                    self.guide_endpoints = None
                     self.selected_rank = None
                     self.status.set(
                         "壁範囲を設定しました（幅:高さ=8:9に調整）。"
@@ -450,6 +639,48 @@ class PredictorApp:
             self.drag_start = None
             self.mode = None
             self.mode_text.set("操作: 待機中")
+        elif self.mode == "block" and self.drag_start is not None:
+            start = self.drag_start
+            left, right = sorted((start[0], point[0]))
+            top, bottom = sorted((start[1], point[1]))
+            block = (left, top, right, bottom)
+            if (
+                self.board
+                and self._inside(start, self.board)
+                and self._inside(point, self.board)
+                and right - left >= 8
+                and bottom - top >= 8
+            ):
+                if any(self._bounds_overlap(block, existing) for existing in self.blocks):
+                    self.status.set("ブロック同士は重ねて配置できません。")
+                else:
+                    self.blocks.append(block)
+                    self.status.set(
+                        f"反射ブロックを配置しました（{len(self.blocks)}個）。"
+                        "続けてドラッグすると追加できます。"
+                    )
+            else:
+                self.status.set("ブロックは盤面内に8px以上の大きさで配置してください。")
+            self.drag_start = None
+        elif self.mode == "block-delete":
+            for index in range(len(self.blocks) - 1, -1, -1):
+                if self._inside(point, self.blocks[index]):
+                    del self.blocks[index]
+                    self.status.set(
+                        f"ブロックを削除しました。残り{len(self.blocks)}個です。"
+                    )
+                    break
+            else:
+                self.status.set("削除するブロックの内側をクリックしてください。")
+        elif self.mode == "guide-origin" and self.board and self.guide_endpoints:
+            if self._inside(point, self.board):
+                direction = guide_direction_from_origin(point, self.guide_endpoints)
+                if math.hypot(*direction) >= 3:
+                    self._set_guide_launch_point(point, direction)
+                else:
+                    self.status.set("矢印の始点から離れた位置をクリックしてください。")
+            else:
+                self.status.set("発射キャラクターの中心を盤面内でクリックしてください。")
         elif self.mode == "rank":
             if self.board and self._inside(point, self.board):
                 candidate = self._rank_candidate_near(point)
@@ -481,9 +712,25 @@ class PredictorApp:
             else:
                 self.status.set("発射位置から進行方向へドラッグしてください。")
             self.drag_start = None
-        if self.mode != "board":
+        if self.mode not in ("board", "block"):
             self.drag_start = None
-        self.redraw_source()
+        self.redraw_source(
+            preview_block_point=point if self.mode == "block" else None
+        )
+
+    def _set_guide_launch_point(self, point: Point, direction: Point) -> None:
+        self.origin = point
+        self.direction = direction
+        self.selected_rank = None
+        self.mode = None
+        self.mode_text.set("操作: 待機中")
+        message = "矢印の向きから壁反射ルートを表示中です（シアン色）。"
+        if self.guide_tracking:
+            message += "矢印を自動追跡して更新します。"
+        message += (
+            "ずれている場合は「発射位置を指定」または「進行方向を指定」で追跡を止めて補正してください。"
+        )
+        self.status.set(message)
 
     def _set_launch_point(self, point: Point, rank: str | None) -> None:
         self.origin = point
@@ -518,6 +765,13 @@ class PredictorApp:
         left, top, right, bottom = bounds
         return left <= point[0] <= right and top <= point[1] <= bottom
 
+    @staticmethod
+    def _bounds_overlap(first: Bounds, second: Bounds) -> bool:
+        return (
+            max(first[0], second[0]) < min(first[2], second[2])
+            and max(first[1], second[1]) < min(first[3], second[3])
+        )
+
     def _rank_candidate_near(self, point: Point) -> RankCenter | None:
         tolerance = 20 / max(self.preview_scale, 1e-9)
         return next(
@@ -533,7 +787,11 @@ class PredictorApp:
             None,
         )
 
-    def redraw_source(self, preview_board_point: Point | None = None) -> None:
+    def redraw_source(
+        self,
+        preview_board_point: Point | None = None,
+        preview_block_point: Point | None = None,
+    ) -> None:
         self.source_canvas.delete("all")
         if self.frame_image is None:
             self.source_canvas.create_text(
@@ -549,6 +807,10 @@ class PredictorApp:
         draw = ImageDraw.Draw(image)
         if self.board:
             draw.rectangle(self.board, outline="#4de2a8", width=4)
+        for index, block in enumerate(self.blocks, start=1):
+            left, top, _right, _bottom = block
+            draw.rectangle(block, outline="#ffb454", width=4)
+            draw.text((left + 4, top + 4), f"B{index}", fill="#ffb454")
         for candidate in self.rank_centers.values():
             left, top, right, bottom = candidate.label_bounds
             x, y = candidate.center
@@ -565,9 +827,25 @@ class PredictorApp:
                 f"{candidate.rank} {candidate.confidence:.0%}",
                 fill=color,
             )
+        if self.guide_endpoints:
+            first = self.guide_endpoints.first
+            second = self.guide_endpoints.second
+            draw.line((first, second), fill="#ffb454", width=4)
+            for label, (x, y) in zip(("A", "B"), (first, second)):
+                radius = max(8, int(min(image.size) * 0.012))
+                draw.ellipse(
+                    (x - radius, y - radius, x + radius, y + radius),
+                    outline="#ffb454",
+                    width=3,
+                )
+                draw.text((x + radius, y - radius), label, fill="#ffb454")
         if self.mode == "board" and self.drag_start and preview_board_point:
             draw.rectangle(
                 (*self.drag_start, *preview_board_point), outline="#f2c14e", width=3
+            )
+        if self.mode == "block" and self.drag_start and preview_block_point:
+            draw.rectangle(
+                (*self.drag_start, *preview_block_point), outline="#ffb454", width=3
             )
         if self.origin:
             radius = max(8, int(min(image.size) * 0.012))
@@ -641,6 +919,7 @@ class PredictorApp:
                 self.origin,
                 self.direction,
                 self._bounce_count_value(),
+                tuple(self.blocks),
             )
         except ValueError as error:
             self.route_error = str(error)

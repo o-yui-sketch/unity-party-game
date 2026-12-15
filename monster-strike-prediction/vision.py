@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from math import ceil, floor, isfinite, log
 import re
@@ -27,6 +28,58 @@ class RankCenter:
     label_bounds: Bounds
     center: Point
     confidence: float
+
+
+@dataclass(frozen=True)
+class GuideEndpoints:
+    first: Point
+    second: Point
+
+
+def guide_direction_from_origin(origin: Point, endpoints: GuideEndpoints) -> Point:
+    """Orient the detected guide axis away from a manually confirmed launch point."""
+    first_distance = np.hypot(
+        endpoints.first[0] - origin[0], endpoints.first[1] - origin[1]
+    )
+    second_distance = np.hypot(
+        endpoints.second[0] - origin[0], endpoints.second[1] - origin[1]
+    )
+    target = endpoints.first if first_distance > second_distance else endpoints.second
+    return target[0] - origin[0], target[1] - origin[1]
+
+
+def match_rank_to_guide_axis(
+    endpoints: GuideEndpoints,
+    candidates: list[RankCenter],
+    stage_height: float,
+) -> RankCenter | None:
+    """Choose a rank center lying close to the detected guide axis."""
+    if stage_height <= 0:
+        raise ValueError("Stage height must be positive.")
+    axis_x = endpoints.second[0] - endpoints.first[0]
+    axis_y = endpoints.second[1] - endpoints.first[1]
+    axis_length = float(np.hypot(axis_x, axis_y))
+    if axis_length <= 1e-9:
+        return None
+
+    distances = [
+        (
+            abs(
+                axis_x * (candidate.center[1] - endpoints.first[1])
+                - axis_y * (candidate.center[0] - endpoints.first[0])
+            )
+            / axis_length,
+            candidate,
+        )
+        for candidate in candidates
+    ]
+    if not distances:
+        return None
+    distances.sort(key=lambda match: match[0])
+    distance, candidate = distances[0]
+    if len(distances) > 1 and distances[1][0] - distance <= stage_height * 0.015:
+        return None
+    return candidate if distance <= stage_height * 0.08 else None
 
 
 def fit_stage_bounds(
@@ -154,6 +207,109 @@ def detect_rank_centers(
             centers[rank] = RankCenter(rank, label_bounds, center, confidence)
 
     return [centers[rank] for rank in RANK_NAMES if rank in centers]
+
+
+def detect_guide_endpoints(image: Image.Image, bounds: Bounds) -> GuideEndpoints | None:
+    """Find the dominant green-to-blue aiming guide inside the playfield."""
+    left, top, right, bottom = bounds
+    if not all(isfinite(value) for value in bounds):
+        raise ValueError("Bounds must be finite numbers.")
+    if right <= left or bottom <= top:
+        raise ValueError("Bounds must have positive width and height.")
+
+    image_width, image_height = image.size
+    crop_left = max(0, min(image_width - 1, floor(left)))
+    crop_top = max(0, min(image_height - 1, floor(top)))
+    crop_right = max(crop_left + 1, min(image_width, ceil(right)))
+    crop_bottom = max(crop_top + 1, min(image_height, ceil(bottom)))
+    pixels = np.asarray(
+        image.convert("RGB").crop((crop_left, crop_top, crop_right, crop_bottom))
+    )
+    colors = pixels.astype(float) / 255
+    red, green, blue = colors[:, :, 0], colors[:, :, 1], colors[:, :, 2]
+    brightest = np.max(colors, axis=2)
+    darkest = np.min(colors, axis=2)
+    delta = brightest - darkest
+    hue = np.zeros(brightest.shape, dtype=float)
+    non_gray = delta > 1e-6
+    red_max = non_gray & (brightest == red)
+    green_max = non_gray & (brightest == green)
+    blue_max = non_gray & (brightest == blue)
+    hue[red_max] = ((green[red_max] - blue[red_max]) / delta[red_max]) % 6
+    hue[green_max] = (
+        (blue[green_max] - red[green_max]) / delta[green_max] + 2
+    )
+    hue[blue_max] = (
+        (red[blue_max] - green[blue_max]) / delta[blue_max] + 4
+    )
+    hue *= 60
+    saturation = np.divide(
+        delta,
+        brightest,
+        out=np.zeros_like(delta),
+        where=brightest > 1e-6,
+    )
+    mask = (
+        (hue >= 120)
+        & (hue <= 230)
+        & (saturation > 0.3)
+        & (brightest > 0.35)
+    )
+    if int(mask.sum()) < 30:
+        return None
+
+    height, width = mask.shape
+    visited = np.zeros(mask.shape, dtype=bool)
+    best_component: np.ndarray | None = None
+    best_score = 0.0
+    minimum_size = max(20, int(mask.size * 0.0003))
+    for start_y, start_x in np.argwhere(mask):
+        start_y, start_x = int(start_y), int(start_x)
+        if visited[start_y, start_x]:
+            continue
+        visited[start_y, start_x] = True
+        pending = deque([(start_y, start_x)])
+        component: list[tuple[int, int]] = []
+        while pending:
+            y, x = pending.pop()
+            component.append((x, y))
+            for next_y in range(max(0, y - 1), min(height, y + 2)):
+                for next_x in range(max(0, x - 1), min(width, x + 2)):
+                    if mask[next_y, next_x] and not visited[next_y, next_x]:
+                        visited[next_y, next_x] = True
+                        pending.append((next_y, next_x))
+
+        if len(component) < minimum_size:
+            continue
+        points = np.asarray(component, dtype=float)
+        covariance = np.cov(points, rowvar=False)
+        eigenvalues = np.linalg.eigvalsh(covariance)
+        elongation = float(eigenvalues[-1] / max(eigenvalues[0], 1.0))
+        guide_length = 4 * float(np.sqrt(eigenvalues[-1]))
+        if guide_length < (bottom - top) * 0.15 or elongation < 1.3:
+            continue
+        score = len(component) * min(elongation, 8.0)
+        if score > best_score:
+            best_component = points
+            best_score = score
+
+    if best_component is None:
+        return None
+
+    center = best_component.mean(axis=0)
+    covariance = np.cov(best_component, rowvar=False)
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    axis = eigenvectors[:, int(np.argmax(eigenvalues))]
+    projections = (best_component - center) @ axis
+    low, high = np.percentile(projections, (1, 99))
+    if high - low < (bottom - top) * 0.15:
+        return None
+
+    endpoints = []
+    for projection in (low, high):
+        point = center + axis * projection
+        endpoints.append((crop_left + float(point[0]), crop_top + float(point[1])))
+    return GuideEndpoints(endpoints[0], endpoints[1])
 
 
 def _active_color(pixel: tuple[int, int, int]) -> bool:
