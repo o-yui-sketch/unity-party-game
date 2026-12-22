@@ -1,39 +1,17 @@
-# Unity generated files
-[Ll]ibrary/
-[Tt]emp/
-[Oo]bj/
-[Bb]uild/
-[Bb]uilds/
-[Ll]ogs/
-[Uu]ser[Ss]ettings/
-[Mm]emoryCaptures/
-[Rr]ecordings/
+# Godot-generated cache and local export settings
+.godot/
+export.cfg
+export_presets.cfg
 
-# Unity-generated IDE and solution files
-*.csproj
-*.sln
-*.suo
-*.user
-*.userprefs
-*.unityproj
-*.booproj
-*.svclog
-*.pidb
-*.pdb
-*.mdb
-*.opendb
-*.VC.db
-*.pidb.meta
-*.pdb.meta
+# Local build output
+/build/
+/dist/
 
-# Local editor and operating system files
+# Editor and operating system files
 .vs/
 .idea/
 .DS_Store
 Thumbs.db
 Desktop.ini
-
-# Crash reports and temporary files
-sysinfo.txt
 *.stackdump
 *.tmp
