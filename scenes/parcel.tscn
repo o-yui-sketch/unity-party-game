@@ -1,0 +1,30 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/parcel.gd" id="1_parcel"]
+[ext_resource type="Texture2D" path="res://assets/sprites/delivery_parcel.png" id="2_parcel"]
+
+[node name="Parcel" type="Node2D"]
+script = ExtResource("1_parcel")
+
+[node name="Shadow" type="ColorRect" parent="."]
+position = Vector2(-28, 28)
+size = Vector2(56, 10)
+color = Color(0, 0, 0, 0.22)
+
+[node name="Sprite" type="Sprite2D" parent="."]
+position = Vector2(0, 0)
+scale = Vector2(1.25, 1.25)
+texture_filter = 1
+texture = ExtResource("2_parcel")
+
+[node name="ShapeLabel" type="Label" parent="."]
+position = Vector2(-20, -34)
+size = Vector2(40, 18)
+horizontal_alignment = 1
+text = "丸"
+
+[node name="MarkLabel" type="Label" parent="."]
+position = Vector2(-16, 26)
+size = Vector2(32, 18)
+horizontal_alignment = 1
+text = "無印"

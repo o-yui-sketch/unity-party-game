@@ -20,6 +20,8 @@ func _run() -> void:
 	assert(game._parcel_card.size.y == 78.0)
 	assert(game._hold_zone.position.y >= 0.0)
 	assert(game._ship_zone.position.y + game._ship_zone.size.y <= game._playfield.size.y)
+	assert(game.DIFFICULTY_SETTINGS["easy"]["belt_speed"] < game.DIFFICULTY_SETTINGS["normal"]["belt_speed"])
+	assert(game.DIFFICULTY_SETTINGS["normal"]["belt_speed"] < game.DIFFICULTY_SETTINGS["hard"]["belt_speed"])
 
 	var old_position: Vector2 = game._worker.position
 	game._move_worker(Vector2.RIGHT, 0.2)
